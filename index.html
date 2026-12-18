@@ -55,6 +55,37 @@ $('note-form').addEventListener('submit',async e=>{e.preventDefault();const note
 function renderNotes(){const q=$('search').value.toLocaleLowerCase('pt-BR').trim();const visible=notes.filter(n=>[n.title,n.body].some(v=>String(v||'').toLocaleLowerCase('pt-BR').includes(q)));$('add-button').textContent='＋ Novo post-it';$('total').textContent=entries.length;$('emails').textContent=entries.filter(x=>x.category==='E-mails').length;$('banks').textContent=entries.filter(x=>x.category==='Bancos').length;$('section-title').textContent='Minhas anotações';$('count').textContent=visible.length+' post-its';const root=$('cards');root.className='notes-grid';root.replaceChildren();if(!visible.length){const empty=document.createElement('div');empty.className='empty';empty.textContent=notes.length?'Nenhuma anotação encontrada.':'Nenhum post-it ainda. Clique em “Novo post-it” para começar.';root.append(empty);return;}for(const note of visible){const card=document.createElement('article');card.className='sticky';card.style.background=['#f7e5a0','#c9eac3','#cbdffa','#f7cbd6','#e4d5f6'].includes(note.color)?note.color:'#f7e5a0';const title=document.createElement('h3');title.textContent=note.title;const body=document.createElement('p');body.textContent=note.body;const footer=document.createElement('footer');for(const [label,action] of [['Editar',()=>openNote(note)],['Excluir',async()=>{if(confirm('Excluir este post-it?')){notes=notes.filter(n=>n.id!==note.id);await persist();renderNotes();notify('Post-it excluído.');}}]]){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;footer.append(b);}card.append(title,body,footer);root.append(card);}}
 $('export-button').onclick=()=>{const blob=new Blob([JSON.stringify({version:2,entries,notes},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='meusdados-backup-'+new Date().toISOString().slice(0,10)+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);notify('Backup exportado.');};
 $('import-button').onclick=()=>$('import-file').click();
-$('import-file').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{if(file.size>10*1024*1024)throw Error('Arquivo excede 10 MB');const data=JSON.parse(await file.text());if(!Array.isArray(data.entries)||!Array.isArray(data.notes))throw Error('Formato inválido. Backups criptografados antigos precisam ser convertidos antes.');if(!confirm('Substituir todos os dados locais por '+data.entries.length+' contas e '+data.notes.length+' anotações?'))return;const previousEntries=entries,previousNotes=notes;entries=data.entries;notes=data.notes;try{await persist();}catch(err){entries=previousEntries;notes=previousNotes;throw err;}render();notify('Backup importado e salvo na pasta dados.');}catch(err){alert('Falha na importação: '+err.message);}finally{e.target.value='';}};
+async function decodeOldBackup(data){
+  if(data.version!==1||typeof data.salt!=='string'||typeof data.iv!=='string'||typeof data.data!=='string')throw Error('Formato de backup não reconhecido.');
+  if(!crypto.subtle)throw Error('O navegador não permite descriptografar neste endereço. Abra pelo localhost.');
+  const password=prompt('Este é um backup antigo criptografado. Digite a SENHA MESTRA ANTIGA uma única vez para importar:');
+  if(password===null)return null;
+  const fromBase64=value=>Uint8Array.from(atob(value),c=>c.charCodeAt(0));
+  let decoded;
+  try{
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+    const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:fromBase64(data.salt),iterations:310000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
+    const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64(data.iv)},key,fromBase64(data.data));
+    decoded=JSON.parse(new TextDecoder().decode(plain));
+  }catch{throw Error('Senha mestra antiga incorreta ou backup danificado. Seus dados atuais não foram alterados.');}
+  return Array.isArray(decoded)?{entries:decoded,notes:[]} : decoded;
+}
+$('import-file').onchange=async e=>{
+  const file=e.target.files?.[0];if(!file)return;
+  try{
+    if(file.size>10*1024*1024)throw Error('Arquivo excede 10 MB');
+    const raw=JSON.parse(await file.text());
+    const data=raw.version===1?await decodeOldBackup(raw):raw;
+    if(data===null)return;
+    if(!data||!Array.isArray(data.entries)||!Array.isArray(data.notes))throw Error('Formato de backup inválido.');
+    if(data.entries.some(x=>!x||typeof x!=='object'||typeof x.service!=='string')||data.notes.some(x=>!x||typeof x!=='object'||typeof x.title!=='string'))throw Error('O backup contém registros inválidos.');
+    if(!confirm('Backup identificado: '+data.entries.length+' contas e '+data.notes.length+' post-its. Importar SUBSTITUI os dados locais atuais. Deseja continuar?'))return;
+    const oldEntries=entries,oldNotes=notes;
+    entries=data.entries;notes=data.notes;
+    try{await persist();}catch(err){entries=oldEntries;notes=oldNotes;throw err;}
+    render();notify('Backup importado e salvo automaticamente na pasta dados.');
+  }catch(err){alert('Falha na importação: '+err.message);}
+  finally{e.target.value='';}
+};
 load();
 </script></body></html>
